@@ -31,14 +31,21 @@ These need privileged / system APIs on stock Android:
 4. **SPP**：Listen，或对已配对设备 Connect；两台手机可互相对打。
 5. **Status**：看每个已配对设备的 A2DP / HFP 状态。
 
-## Build
+## Tests
 
 ```bash
-./gradlew assembleDebug
+# JVM unit + integration (no phone required)
 ./gradlew test
+
+# UI smoke on a device or emulator (Bluetooth not required)
+./gradlew connectedDebugAndroidTest
 ```
 
-Use a physical phone. Emulators generally have no Bluetooth.
+- **Unit** — report packing, key map, orientation math, profile names
+- **Integration** (`ProtocolIntegrationTest`) — HID click/move/scroll session, air-mouse → mouse report, typing `Hi!` as key-down/up frames, descriptor report IDs vs Java report classes, SPP/GATT UUID and payload conventions
+- **Smoke** (`AppSmokeTest`) — activity launches, four tabs exist, each tab inflates its primary controls without turning Bluetooth on
+
+There is no on-air Bluetooth integration test here: that needs two physical radios and is not stable in CI.
 
 ## Layout
 

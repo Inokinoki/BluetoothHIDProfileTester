@@ -17,6 +17,8 @@ import com.google.android.material.tabs.TabLayout;
 import com.google.android.material.tabs.TabLayoutMediator;
 
 public class MainActivity extends AppCompatActivity {
+    static final String EXTRA_SKIP_BLUETOOTH_SETUP = "skip_bluetooth_setup";
+
     private static final int REQUEST_PERMISSIONS = 1;
     private static final int REQUEST_ENABLE_BT = 2;
 
@@ -47,6 +49,10 @@ public class MainActivity extends AppCompatActivity {
             }
         }).attach();
 
+        if (skipBluetoothSetup()) {
+            return;
+        }
+
         if (hasRequiredPermissions()) {
             enableBluetooth();
         } else {
@@ -55,6 +61,11 @@ public class MainActivity extends AppCompatActivity {
                     Manifest.permission.ACCESS_FINE_LOCATION
             }, REQUEST_PERMISSIONS);
         }
+    }
+
+    private boolean skipBluetoothSetup() {
+        Intent intent = getIntent();
+        return intent != null && intent.getBooleanExtra(EXTRA_SKIP_BLUETOOTH_SETUP, false);
     }
 
     private boolean hasRequiredPermissions() {
