@@ -14,10 +14,7 @@ import android.util.Log;
 import androidx.annotation.MainThread;
 import androidx.annotation.Nullable;
 
-import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
-import java.util.Set;
 
 /**
  * Registers this phone as a Bluetooth HID combo device and sends mouse/keyboard reports to a host.
@@ -218,20 +215,7 @@ public class HidController {
     }
 
     public List<BluetoothDevice> getBondedDevices() {
-        BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
-        if (adapter == null) {
-            return Collections.emptyList();
-        }
-        try {
-            Set<BluetoothDevice> bonded = adapter.getBondedDevices();
-            if (bonded == null || bonded.isEmpty()) {
-                return Collections.emptyList();
-            }
-            return new ArrayList<>(bonded);
-        } catch (SecurityException e) {
-            Log.e(TAG, "Missing Bluetooth permission", e);
-            return Collections.emptyList();
-        }
+        return BluetoothDevices.bonded();
     }
 
     @MainThread
@@ -371,18 +355,6 @@ public class HidController {
     }
 
     static String deviceLabel(BluetoothDevice device) {
-        if (device == null) {
-            return "none";
-        }
-        String name;
-        try {
-            name = device.getName();
-        } catch (SecurityException e) {
-            return device.getAddress();
-        }
-        if (name != null && !name.isEmpty()) {
-            return name;
-        }
-        return device.getAddress();
+        return BluetoothDevices.label(device);
     }
 }

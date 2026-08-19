@@ -1,44 +1,49 @@
-# Bluetooth HID Profile Tester
+# Bluetooth Profile Tester
 
-Android app that turns a phone into a **Bluetooth HID mouse + keyboard** so you can drive a paired computer without extra host software.
+Android app that tests Bluetooth profiles a **normal (non-system) app** can actually talk to.
 
-Requires **Android 9+** (API 28). The app uses `BluetoothHidDevice`, added in Android P.
+Requires **Android 9+** (API 28).
 
-## What works
+## What you can test
 
-- Register as **InokiHID** (mouse + keyboard combo)
-- Connect / disconnect a paired host from the app
-- Touchpad: swipe to move, tap to click, two-finger scroll
-- Left / right buttons (press and hold to drag)
-- Nudge and scroll buttons
-- **Air mouse**: `GAME_ROTATION_VECTOR` (gyroscope fallback) aims the cursor
-- US-English text sending plus Esc / Tab / Enter / Backspace / arrows
+| Tab | Profile | Role |
+| --- | --- | --- |
+| **HID** | HID Device | Phone is a mouse + keyboard (`BluetoothHidDevice`) |
+| **GATT** | GATT client + server | BLE scan/connect/read/write/notify, or advertise a test service |
+| **SPP** | Serial Port Profile | RFCOMM listen/connect and send lines (`0x1101`) |
+| **Status** | A2DP, HFP/HSP | Observe connection state; optional HFP voice-recognition |
+
+HID, GATT, and SPP are interactive. A2DP/HFP can be inspected, but connecting a speaker or car kit is done in **system Bluetooth settings** — those `connect()` APIs are not public.
+
+## What a third-party app cannot test
+
+These need privileged / system APIs on stock Android:
+
+- HID **Host** (phone as the computer that owns a mouse)
+- PAN, PBAP, MAP, OPP stack control, SAP
+- Health Device Profile (removed in API 29)
 
 ## 使用方法
 
-1. 在系统蓝牙设置里把手机和电脑配对。
-2. 打开本应用，允许定位权限（旧版 Android 使用蓝牙需要），并打开蓝牙。
-3. 在 Host 列表里选中电脑，点 **Connect**。电脑应把手机识别为名为 `InokiHID` 的鼠标/键盘。
-4. 用触控板移动光标，或打开 **Air mouse**，像遥控器一样对准屏幕。
-5. 在输入框里输入英文后点 **Send text**，或用下方快捷键。
-
-如果手机点 Connect 后没有连上，在电脑的蓝牙设备列表里再点一次该 HID 设备。更换 HID 描述符后需要重新配对。
+1. 允许定位权限并打开蓝牙。
+2. **HID**：和电脑配对后 Connect，当空中鼠标/键盘用。
+3. **GATT**：Scan 附近 BLE，或 Advertise 让另一台设备连进来。
+4. **SPP**：Listen，或对已配对设备 Connect；两台手机可互相对打。
+5. **Status**：看每个已配对设备的 A2DP / HFP 状态。
 
 ## Build
-
-Open the project in Android Studio and run the `app` configuration, or:
 
 ```bash
 ./gradlew assembleDebug
 ./gradlew test
 ```
 
-Install the debug APK on a physical phone. Emulators typically have no Bluetooth HID support.
+Use a physical phone. Emulators generally have no Bluetooth.
 
 ## Layout
 
-- `HidController` — HID profile proxy, register/connect, send reports
-- `MouseReport` / `KeyboardReport` — payloads matching `Descriptors`
-- `AirMouse` — rotation vector → relative X/Y
-- `TouchpadView` — on-screen relative pointer
-- `HidKeyMap` — US QWERTY character → HID usage
+- `HidController` / `AirMouse` / `TouchpadView` — HID mouse + keyboard
+- `GattController` — BLE central and peripheral
+- `SppController` — RFCOMM serial
+- `AudioProfileMonitor` — A2DP / HFP state
+- `ProfileNames` — profile id / connection-state labels
