@@ -1,272 +1,132 @@
- package cc.inoki.bluetoothprofiletester;
-
-import androidx.annotation.NonNull;
-import androidx.appcompat.app.AppCompatActivity;
+package cc.inoki.bluetoothprofiletester;
 
 import android.Manifest;
 import android.bluetooth.BluetoothAdapter;
-import android.bluetooth.BluetoothDevice;
-import android.bluetooth.BluetoothHidDevice;
-import android.bluetooth.BluetoothHidDeviceAppQosSettings;
-import android.bluetooth.BluetoothHidDeviceAppSdpSettings;
-import android.bluetooth.BluetoothProfile;
-import android.content.Context;
+import android.content.Intent;
 import android.content.pm.PackageManager;
-import android.hardware.Sensor;
-import android.hardware.SensorEvent;
-import android.hardware.SensorEventListener;
-import android.hardware.SensorManager;
 import android.os.Bundle;
-import android.util.Log;
-import android.view.View;
-import android.widget.Button;
 
-import java.util.List;
-import java.util.concurrent.Executor;
-import java.util.concurrent.ExecutorService;
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.content.ContextCompat;
+import androidx.fragment.app.Fragment;
+import androidx.viewpager2.widget.ViewPager2;
 
- public class MainActivity extends AppCompatActivity {
+import com.google.android.material.tabs.TabLayout;
+import com.google.android.material.tabs.TabLayoutMediator;
 
-     class BluetoothProfileController extends BluetoothHidDevice.Callback implements BluetoothProfile.ServiceListener {
-        private static final String TAG = "BluetoothProfileController";
+public class MainActivity extends AppCompatActivity {
+    static final String EXTRA_SKIP_BLUETOOTH_SETUP = "skip_bluetooth_setup";
 
-        /* HID service */
-        private BluetoothHidDeviceAppSdpSettings sdpSettings =
-                new BluetoothHidDeviceAppSdpSettings("InokiHID", "Inoki's HID profile tester", "Inoki",
-                        BluetoothHidDevice.SUBCLASS1_COMBO,
-                        Descriptors.MOUSE_KEYBOARD_COMBO);
+    private static final int REQUEST_PERMISSIONS = 1;
+    private static final int REQUEST_ENABLE_BT = 2;
 
-        private BluetoothHidDeviceAppQosSettings qosSettings = new BluetoothHidDeviceAppQosSettings(
-                BluetoothHidDeviceAppQosSettings.SERVICE_BEST_EFFORT, 800, 9, 0, 11250, BluetoothHidDeviceAppQosSettings.MAX);
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        setContentView(R.layout.activity_main);
 
-        private BluetoothHidDevice hidDevice;
+        ViewPager2 pager = findViewById(R.id.pager);
+        TabLayout tabs = findViewById(R.id.tabs);
+        pager.setAdapter(new ProfilePagerAdapter(this));
+        pager.setOffscreenPageLimit(ProfilePagerAdapter.PAGE_COUNT - 1);
+        new TabLayoutMediator(tabs, pager, (tab, position) -> {
+            switch (position) {
+                case ProfilePagerAdapter.PAGE_GATT:
+                    tab.setText(R.string.tab_gatt);
+                    break;
+                case ProfilePagerAdapter.PAGE_SPP:
+                    tab.setText(R.string.tab_spp);
+                    break;
+                case ProfilePagerAdapter.PAGE_STATUS:
+                    tab.setText(R.string.tab_status);
+                    break;
+                case ProfilePagerAdapter.PAGE_HID:
+                default:
+                    tab.setText(R.string.tab_hid);
+                    break;
+            }
+        }).attach();
 
-        @Override
-        public void onServiceConnected(int profile, BluetoothProfile bluetoothProfile) {
-            Log.d(TAG, "Service connected!");
-            if (profile == BluetoothProfile.HID_DEVICE) {
-                if (bluetoothProfile instanceof BluetoothHidDevice) {
-                    // Store it in class
-                    hidDevice = (BluetoothHidDevice) bluetoothProfile;
-                    hidDevice.registerApp(sdpSettings, null, qosSettings, new Executor() {
-                        @Override
-                        public void execute(Runnable runnable) {
-                            runnable.run();
-                        }
-                    }, this);
-                    // BluetoothHidDeviceAppSdpSettings sdp, BluetoothHidDeviceAppQosSettings inQos, BluetoothHidDeviceAppQosSettings outQos,  executor, BluetoothHidDevice.Callback callback
-                    Log.d(TAG, "Start Discovery!");
-                    BluetoothAdapter.getDefaultAdapter().startDiscovery();
+        if (skipBluetoothSetup()) {
+            return;
+        }
+
+        if (hasRequiredPermissions()) {
+            enableBluetooth();
+        } else {
+            requestPermissions(new String[]{
+                    Manifest.permission.ACCESS_COARSE_LOCATION,
+                    Manifest.permission.ACCESS_FINE_LOCATION
+            }, REQUEST_PERMISSIONS);
+        }
+    }
+
+    private boolean skipBluetoothSetup() {
+        Intent intent = getIntent();
+        return intent != null && intent.getBooleanExtra(EXTRA_SKIP_BLUETOOTH_SETUP, false);
+    }
+
+    private boolean hasRequiredPermissions() {
+        return ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
+                == PackageManager.PERMISSION_GRANTED
+                || ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION)
+                == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private void enableBluetooth() {
+        BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
+        if (adapter == null) {
+            return;
+        }
+        if (!adapter.isEnabled()) {
+            startActivityForResult(new Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE), REQUEST_ENABLE_BT);
+            return;
+        }
+        markBluetoothReady();
+    }
+
+    private void markBluetoothReady() {
+        for (Fragment fragment : getSupportFragmentManager().getFragments()) {
+            notifyFragment(fragment);
+        }
+    }
+
+    private void notifyFragment(Fragment fragment) {
+        if (fragment instanceof HidFragment) {
+            ((HidFragment) fragment).onBluetoothReady();
+        } else if (fragment instanceof GattFragment) {
+            ((GattFragment) fragment).onBluetoothReady();
+        } else if (fragment instanceof SppFragment) {
+            ((SppFragment) fragment).onBluetoothReady();
+        } else if (fragment instanceof ProfilesFragment) {
+            ((ProfilesFragment) fragment).onBluetoothReady();
+        }
+        for (Fragment child : fragment.getChildFragmentManager().getFragments()) {
+            notifyFragment(child);
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, @NonNull String[] permissions,
+                                           @NonNull int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQUEST_PERMISSIONS) {
+            for (int result : grantResults) {
+                if (result == PackageManager.PERMISSION_GRANTED) {
+                    enableBluetooth();
+                    return;
                 }
             }
         }
+    }
 
-        @Override
-        public void onServiceDisconnected(int profile) {
-            Log.d(TAG, "Disconnected to service");
-            if (profile == BluetoothProfile.HID_DEVICE)
-                hidDevice = null;
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, @Nullable Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQUEST_ENABLE_BT && resultCode == RESULT_OK) {
+            markBluetoothReady();
         }
-
-        /* Constructor */
-        public BluetoothProfileController() {
-            super();
-            // Get the profile proxy, only listen on HID
-            BluetoothAdapter.getDefaultAdapter().getProfileProxy(MainActivity.this, this, BluetoothProfile.HID_DEVICE);
-        }
-
-        private BluetoothDevice hostDevice = null;
-
-        public class MouseReportSender {
-            public MouseReport mouseReport = new MouseReport();
-
-            protected void sendMouse() {
-                if (!hidDevice.sendReport(hostDevice, MouseReport.ID, mouseReport.getReport())) {
-                    Log.e(TAG, "Report wasn't sent");
-                } else {
-                    Log.i(TAG, (int)mouseReport.getReport()[0] + " sent");
-                }
-            }
-
-            public void sendLeftClickOn() {
-                mouseReport.setLeftButton(true);
-                sendMouse();
-            }
-            public void sendLeftClickOff() {
-                mouseReport.setLeftButton(false);
-                sendMouse();
-            }
-            public void sendTestLeftMove() {
-                mouseReport.setDx((short)-20);
-                sendMouse();
-                mouseReport.setDx((short)0);
-            }
-            public void sendTestRightMove() {
-                mouseReport.setDx((short)20);
-                sendMouse();
-                mouseReport.setDx((short)0);
-            }
-        }
-
-        /* Callback events */
-        public void onAppStatusChanged(BluetoothDevice pluggedDevice, boolean registered) {
-            super.onAppStatusChanged(pluggedDevice, registered);
-            Log.i(TAG, "onAppStatusChanged");
-
-            if (registered) {
-                List<BluetoothDevice> pairedDevices = hidDevice.getDevicesMatchingConnectionStates(new int[] {
-                        BluetoothProfile.STATE_CONNECTING,
-                        BluetoothProfile.STATE_CONNECTED,
-                        BluetoothProfile.STATE_DISCONNECTED,
-                        BluetoothProfile.STATE_DISCONNECTING
-                });
-                if (pairedDevices.size() > 0) {
-                    Log.d("paired d", "paired devices found");
-                    BluetoothDevice firstPairedDevice = pairedDevices.get(0);
-
-                    if (hidDevice.getConnectionState(pluggedDevice) == BluetoothProfile.STATE_DISCONNECTED && pluggedDevice != null) {
-                        hidDevice.connect(pluggedDevice);
-                        mouseSender = new MouseReportSender();
-                    } else if (hidDevice.getConnectionState(firstPairedDevice) == BluetoothProfile.STATE_DISCONNECTED) {
-                        hidDevice.connect(firstPairedDevice);
-                        mouseSender = new MouseReportSender();
-                    }
-                } else {
-                    Log.i("error", "No paired device");
-                }
-            } else {
-                Log.i(TAG, "Not registered");
-            }
-        }
-
-        public void onConnectionStateChanged(BluetoothDevice device, int state) {
-            Log.i(TAG, "onConnectionStateChanged");
-            if (state == BluetoothProfile.STATE_CONNECTED) {
-                if (device != null) {
-                    hostDevice = device;
-                    Log.e(TAG, "Device connected");
-                    // TODO: Callback for connection
-                } else {
-                    Log.e(TAG, "Device not connected");
-                }
-            } else {
-                hostDevice = null;
-                if(state == BluetoothProfile.STATE_DISCONNECTED)
-                {
-                    // TODO: Callback for disconnection
-                }
-            }
-        }
-
-        public void onGetReport(BluetoothDevice device, byte type, byte id, int bufferSize) {
-            super.onGetReport(device, type, id, bufferSize);
-            Log.i(TAG, "onGetReport");
-
-            if (type == BluetoothHidDevice.REPORT_TYPE_FEATURE) {
-                Log.i(TAG, "Feature report received");
-                /*
-                featureReport.wheelResolutionMultiplier = true
-                featureReport.acPanResolutionMultiplier = true
-                Log.i("getbthid","$btHid")
-
-                var wasrs=btHid?.replyReport(device, type, FeatureReport.ID, featureReport.bytes)
-                Log.i("replysuccess flag ",wasrs.toString())
-                */
-            }
-        }
-
-        public void onSetReport(BluetoothDevice device, byte type, byte id, byte[] data) {
-            super.onSetReport(device, type, id, data);
-            Log.i(TAG, "onSetReport");
-        }
-     }
-
-     private BluetoothProfileController controller;
-     private BluetoothProfileController.MouseReportSender mouseSender;
-     @Override
-     protected void onCreate(Bundle savedInstanceState) {
-         super.onCreate(savedInstanceState);
-         setContentView(R.layout.activity_main);
-
-         if (controller == null) {
-             if (checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
-                 controller = new BluetoothProfileController();
-
-                 SensorManager sensorManager = (SensorManager) getSystemService(Context.SENSOR_SERVICE);
-                 Sensor sensor = sensorManager.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR);
-                 if (sensor != null){
-                     // Success!
-                    sensorManager.registerListener(new SensorEventListener() {
-                        @Override
-                        public void onSensorChanged(SensorEvent event) {
-                            // Log.i("Sensor Data " + event.timestamp, "Lenght " + event.values.length);
-                        }
-
-                        @Override
-                        public void onAccuracyChanged(Sensor sensor, int accuracy) {
-                            // Log.i("Accuracy changed", "to " + accuracy);
-                        }
-                    }, sensor, SensorManager.SENSOR_DELAY_FASTEST);
-                 } else {
-                     // Failure!
-                 }
-
-                 ((Button)findViewById(R.id.left_button)).setOnClickListener(new View.OnClickListener() {
-                     @Override
-                     public void onClick(View v) {
-                         if (mouseSender != null) {
-                             mouseSender.sendLeftClickOn();
-                             try {
-                                 Thread.sleep(10);
-                             } catch (InterruptedException e) {
-                                 e.printStackTrace();
-                             }
-                             mouseSender.sendLeftClickOff();
-                         } else {
-                             Log.i("Test", "No device connected");
-                         }
-                     }
-                 });
-                 ((Button)findViewById(R.id.dx_minus_button)).setOnClickListener(new View.OnClickListener() {
-                     @Override
-                     public void onClick(View v) {
-                         if (mouseSender != null) {
-                             mouseSender.sendTestLeftMove();
-                         } else {
-                             Log.i("Test", "No device connected");
-                         }
-                     }
-                 });
-                 ((Button)findViewById(R.id.dx_plus_button)).setOnClickListener(new View.OnClickListener() {
-                     @Override
-                     public void onClick(View v) {
-                         if (mouseSender != null) {
-                             mouseSender.sendTestRightMove();
-                         } else {
-                             Log.i("Test", "No device connected");
-                         }
-                     }
-                 });
-             } else {
-                 Log.i("Main", "Cannot create controller due to restricted permission");
-                 requestPermissions(
-                         new String[] { Manifest.permission.ACCESS_COARSE_LOCATION }, 0
-                 );
-             }
-         }
-     }
-
-     @Override
-     protected void onStop() {
-         super.onStop();
-     }
-
-     @Override
-     public void onRequestPermissionsResult(int requestCode, @NonNull String[] permissions, @NonNull int[] grantResults) {
-         if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-            if (controller == null) {
-                controller = new BluetoothProfileController();
-            }
-         }
-     }
- }
+    }
+}
