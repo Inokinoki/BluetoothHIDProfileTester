@@ -1,272 +1,335 @@
- package cc.inoki.bluetoothprofiletester;
-
-import androidx.annotation.NonNull;
-import androidx.appcompat.app.AppCompatActivity;
+package cc.inoki.bluetoothprofiletester;
 
 import android.Manifest;
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
-import android.bluetooth.BluetoothHidDevice;
-import android.bluetooth.BluetoothHidDeviceAppQosSettings;
-import android.bluetooth.BluetoothHidDeviceAppSdpSettings;
-import android.bluetooth.BluetoothProfile;
-import android.content.Context;
+import android.content.Intent;
 import android.content.pm.PackageManager;
-import android.hardware.Sensor;
-import android.hardware.SensorEvent;
-import android.hardware.SensorEventListener;
-import android.hardware.SensorManager;
 import android.os.Bundle;
-import android.util.Log;
-import android.view.View;
-import android.widget.Button;
+import android.view.MotionEvent;
+import android.view.WindowManager;
+import android.widget.ArrayAdapter;
+import android.widget.CompoundButton;
+import android.widget.EditText;
+import android.widget.SeekBar;
+import android.widget.Spinner;
+import android.widget.TextView;
+import android.widget.Toast;
 
+import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
+import androidx.appcompat.app.AppCompatActivity;
+import androidx.appcompat.widget.SwitchCompat;
+import androidx.core.content.ContextCompat;
+
+import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.Executor;
-import java.util.concurrent.ExecutorService;
 
- public class MainActivity extends AppCompatActivity {
+public class MainActivity extends AppCompatActivity implements HidController.Listener {
+    private static final int REQUEST_PERMISSIONS = 1;
+    private static final int REQUEST_ENABLE_BT = 2;
+    private static final int NUDGE = 80;
+    private static final int SCROLL_STEP = 3;
 
-     class BluetoothProfileController extends BluetoothHidDevice.Callback implements BluetoothProfile.ServiceListener {
-        private static final String TAG = "BluetoothProfileController";
+    private HidController hidController;
+    private AirMouse airMouse;
 
-        /* HID service */
-        private BluetoothHidDeviceAppSdpSettings sdpSettings =
-                new BluetoothHidDeviceAppSdpSettings("InokiHID", "Inoki's HID profile tester", "Inoki",
-                        BluetoothHidDevice.SUBCLASS1_COMBO,
-                        Descriptors.MOUSE_KEYBOARD_COMBO);
+    private TextView statusView;
+    private Spinner hostSpinner;
+    private Button connectButton;
+    private Button disconnectButton;
+    private SwitchCompat airMouseSwitch;
+    private SwitchCompat invertYSwitch;
+    private SeekBar sensitivityBar;
+    private TextView sensitivityValue;
+    private TouchpadView touchpad;
+    private EditText keyboardInput;
 
-        private BluetoothHidDeviceAppQosSettings qosSettings = new BluetoothHidDeviceAppQosSettings(
-                BluetoothHidDeviceAppQosSettings.SERVICE_BEST_EFFORT, 800, 9, 0, 11250, BluetoothHidDeviceAppQosSettings.MAX);
+    private final List<BluetoothDevice> hosts = new ArrayList<>();
+    private ArrayAdapter<String> hostAdapter;
 
-        private BluetoothHidDevice hidDevice;
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        setContentView(R.layout.activity_main);
 
-        @Override
-        public void onServiceConnected(int profile, BluetoothProfile bluetoothProfile) {
-            Log.d(TAG, "Service connected!");
-            if (profile == BluetoothProfile.HID_DEVICE) {
-                if (bluetoothProfile instanceof BluetoothHidDevice) {
-                    // Store it in class
-                    hidDevice = (BluetoothHidDevice) bluetoothProfile;
-                    hidDevice.registerApp(sdpSettings, null, qosSettings, new Executor() {
-                        @Override
-                        public void execute(Runnable runnable) {
-                            runnable.run();
-                        }
-                    }, this);
-                    // BluetoothHidDeviceAppSdpSettings sdp, BluetoothHidDeviceAppQosSettings inQos, BluetoothHidDeviceAppQosSettings outQos,  executor, BluetoothHidDevice.Callback callback
-                    Log.d(TAG, "Start Discovery!");
-                    BluetoothAdapter.getDefaultAdapter().startDiscovery();
-                }
+        statusView = findViewById(R.id.status_text);
+        hostSpinner = findViewById(R.id.host_spinner);
+        connectButton = findViewById(R.id.connect_button);
+        disconnectButton = findViewById(R.id.disconnect_button);
+        airMouseSwitch = findViewById(R.id.air_mouse_switch);
+        invertYSwitch = findViewById(R.id.invert_y_switch);
+        sensitivityBar = findViewById(R.id.sensitivity_bar);
+        sensitivityValue = findViewById(R.id.sensitivity_value);
+        touchpad = findViewById(R.id.touchpad);
+        keyboardInput = findViewById(R.id.keyboard_input);
+
+        hostAdapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, new ArrayList<>());
+        hostAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        hostSpinner.setAdapter(hostAdapter);
+
+        hidController = new HidController(this, this);
+        airMouse = new AirMouse(this, (dx, dy) -> hidController.move(dx, dy));
+
+        bindControls();
+        updateConnectionButtons(false, false);
+
+        if (!airMouse.hasSensor()) {
+            airMouseSwitch.setEnabled(false);
+            airMouseSwitch.setText(R.string.air_mouse_unavailable);
+        }
+
+        if (hasRequiredPermissions()) {
+            startBluetooth();
+        } else {
+            requestPermissions(new String[]{Manifest.permission.ACCESS_COARSE_LOCATION}, REQUEST_PERMISSIONS);
+        }
+    }
+
+    private void bindControls() {
+        findViewById(R.id.refresh_button).setOnClickListener(v -> refreshHosts());
+        connectButton.setOnClickListener(v -> connectSelectedHost());
+        disconnectButton.setOnClickListener(v -> hidController.disconnect());
+
+        bindHoldButton(R.id.left_button, true);
+        bindHoldButton(R.id.right_button, false);
+
+        findViewById(R.id.dx_minus_button).setOnClickListener(v -> hidController.move((short) -NUDGE, (short) 0));
+        findViewById(R.id.dx_plus_button).setOnClickListener(v -> hidController.move((short) NUDGE, (short) 0));
+        findViewById(R.id.dy_minus_button).setOnClickListener(v -> hidController.move((short) 0, (short) -NUDGE));
+        findViewById(R.id.dy_plus_button).setOnClickListener(v -> hidController.move((short) 0, (short) NUDGE));
+        findViewById(R.id.scroll_up_button).setOnClickListener(v -> hidController.scroll((byte) SCROLL_STEP, (byte) 0));
+        findViewById(R.id.scroll_down_button).setOnClickListener(v -> hidController.scroll((byte) -SCROLL_STEP, (byte) 0));
+
+        touchpad.setListener(new TouchpadView.Listener() {
+            @Override
+            public void onMove(short dx, short dy) {
+                hidController.move(dx, dy);
             }
-        }
 
-        @Override
-        public void onServiceDisconnected(int profile) {
-            Log.d(TAG, "Disconnected to service");
-            if (profile == BluetoothProfile.HID_DEVICE)
-                hidDevice = null;
-        }
+            @Override
+            public void onScroll(byte vertical) {
+                hidController.scroll(vertical, (byte) 0);
+            }
 
-        /* Constructor */
-        public BluetoothProfileController() {
-            super();
-            // Get the profile proxy, only listen on HID
-            BluetoothAdapter.getDefaultAdapter().getProfileProxy(MainActivity.this, this, BluetoothProfile.HID_DEVICE);
-        }
+            @Override
+            public void onLeftClick() {
+                hidController.clickLeft();
+            }
+        });
 
-        private BluetoothDevice hostDevice = null;
+        sensitivityBar.setMax(20);
+        sensitivityBar.setProgress(10);
+        applySensitivity(10);
+        sensitivityBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                applySensitivity(progress);
+            }
 
-        public class MouseReportSender {
-            public MouseReport mouseReport = new MouseReport();
+            @Override
+            public void onStartTrackingTouch(SeekBar seekBar) {
+            }
 
-            protected void sendMouse() {
-                if (!hidDevice.sendReport(hostDevice, MouseReport.ID, mouseReport.getReport())) {
-                    Log.e(TAG, "Report wasn't sent");
+            @Override
+            public void onStopTrackingTouch(SeekBar seekBar) {
+            }
+        });
+
+        airMouseSwitch.setOnCheckedChangeListener(this::onAirMouseToggled);
+        invertYSwitch.setOnCheckedChangeListener((button, checked) -> airMouse.setInvertY(checked));
+        findViewById(R.id.calibrate_button).setOnClickListener(v -> airMouse.calibrate());
+
+        findViewById(R.id.send_text_button).setOnClickListener(v -> {
+            String text = keyboardInput.getText().toString();
+            if (text.isEmpty()) {
+                toast(getString(R.string.toast_empty_text));
+                return;
+            }
+            hidController.sendText(text);
+        });
+
+        bindKey(R.id.key_esc, HidKeyMap.ESCAPE);
+        bindKey(R.id.key_tab, HidKeyMap.TAB);
+        bindKey(R.id.key_enter, HidKeyMap.ENTER);
+        bindKey(R.id.key_backspace, HidKeyMap.BACKSPACE);
+        bindKey(R.id.key_left, HidKeyMap.LEFT);
+        bindKey(R.id.key_down, HidKeyMap.DOWN);
+        bindKey(R.id.key_up, HidKeyMap.UP);
+        bindKey(R.id.key_right, HidKeyMap.RIGHT);
+    }
+
+    private void bindHoldButton(int id, boolean left) {
+        findViewById(id).setOnTouchListener((v, event) -> {
+            int action = event.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) {
+                v.setPressed(true);
+                if (left) {
+                    hidController.setLeftButton(true);
                 } else {
-                    Log.i(TAG, (int)mouseReport.getReport()[0] + " sent");
+                    hidController.setRightButton(true);
                 }
+                return true;
             }
-
-            public void sendLeftClickOn() {
-                mouseReport.setLeftButton(true);
-                sendMouse();
-            }
-            public void sendLeftClickOff() {
-                mouseReport.setLeftButton(false);
-                sendMouse();
-            }
-            public void sendTestLeftMove() {
-                mouseReport.setDx((short)-20);
-                sendMouse();
-                mouseReport.setDx((short)0);
-            }
-            public void sendTestRightMove() {
-                mouseReport.setDx((short)20);
-                sendMouse();
-                mouseReport.setDx((short)0);
-            }
-        }
-
-        /* Callback events */
-        public void onAppStatusChanged(BluetoothDevice pluggedDevice, boolean registered) {
-            super.onAppStatusChanged(pluggedDevice, registered);
-            Log.i(TAG, "onAppStatusChanged");
-
-            if (registered) {
-                List<BluetoothDevice> pairedDevices = hidDevice.getDevicesMatchingConnectionStates(new int[] {
-                        BluetoothProfile.STATE_CONNECTING,
-                        BluetoothProfile.STATE_CONNECTED,
-                        BluetoothProfile.STATE_DISCONNECTED,
-                        BluetoothProfile.STATE_DISCONNECTING
-                });
-                if (pairedDevices.size() > 0) {
-                    Log.d("paired d", "paired devices found");
-                    BluetoothDevice firstPairedDevice = pairedDevices.get(0);
-
-                    if (hidDevice.getConnectionState(pluggedDevice) == BluetoothProfile.STATE_DISCONNECTED && pluggedDevice != null) {
-                        hidDevice.connect(pluggedDevice);
-                        mouseSender = new MouseReportSender();
-                    } else if (hidDevice.getConnectionState(firstPairedDevice) == BluetoothProfile.STATE_DISCONNECTED) {
-                        hidDevice.connect(firstPairedDevice);
-                        mouseSender = new MouseReportSender();
-                    }
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                v.setPressed(false);
+                if (left) {
+                    hidController.setLeftButton(false);
                 } else {
-                    Log.i("error", "No paired device");
+                    hidController.setRightButton(false);
                 }
-            } else {
-                Log.i(TAG, "Not registered");
-            }
-        }
-
-        public void onConnectionStateChanged(BluetoothDevice device, int state) {
-            Log.i(TAG, "onConnectionStateChanged");
-            if (state == BluetoothProfile.STATE_CONNECTED) {
-                if (device != null) {
-                    hostDevice = device;
-                    Log.e(TAG, "Device connected");
-                    // TODO: Callback for connection
-                } else {
-                    Log.e(TAG, "Device not connected");
+                if (action == MotionEvent.ACTION_UP) {
+                    v.performClick();
                 }
-            } else {
-                hostDevice = null;
-                if(state == BluetoothProfile.STATE_DISCONNECTED)
-                {
-                    // TODO: Callback for disconnection
-                }
+                return true;
             }
+            return false;
+        });
+    }
+
+    private void bindKey(int id, int hidUsage) {
+        findViewById(id).setOnClickListener(v -> hidController.tapKey(KeyboardReport.MOD_NONE, hidUsage));
+    }
+
+    private void onAirMouseToggled(CompoundButton button, boolean enabled) {
+        airMouse.setEnabled(enabled);
+        if (enabled) {
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        } else {
+            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         }
+    }
 
-        public void onGetReport(BluetoothDevice device, byte type, byte id, int bufferSize) {
-            super.onGetReport(device, type, id, bufferSize);
-            Log.i(TAG, "onGetReport");
+    private void applySensitivity(int progress) {
+        int value = Math.max(1, progress);
+        float speed = value * 130f;
+        airMouse.setSpeed(speed);
+        sensitivityValue.setText(getString(R.string.sensitivity_value, value));
+    }
 
-            if (type == BluetoothHidDevice.REPORT_TYPE_FEATURE) {
-                Log.i(TAG, "Feature report received");
-                /*
-                featureReport.wheelResolutionMultiplier = true
-                featureReport.acPanResolutionMultiplier = true
-                Log.i("getbthid","$btHid")
-
-                var wasrs=btHid?.replyReport(device, type, FeatureReport.ID, featureReport.bytes)
-                Log.i("replysuccess flag ",wasrs.toString())
-                */
-            }
+    private void startBluetooth() {
+        BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
+        if (adapter == null) {
+            statusView.setText(R.string.status_no_adapter);
+            return;
         }
-
-        public void onSetReport(BluetoothDevice device, byte type, byte id, byte[] data) {
-            super.onSetReport(device, type, id, data);
-            Log.i(TAG, "onSetReport");
+        if (!adapter.isEnabled()) {
+            startActivityForResult(new Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE), REQUEST_ENABLE_BT);
+            return;
         }
-     }
+        hidController.start();
+        refreshHosts();
+    }
 
-     private BluetoothProfileController controller;
-     private BluetoothProfileController.MouseReportSender mouseSender;
-     @Override
-     protected void onCreate(Bundle savedInstanceState) {
-         super.onCreate(savedInstanceState);
-         setContentView(R.layout.activity_main);
+    private void refreshHosts() {
+        hosts.clear();
+        hosts.addAll(hidController.getBondedDevices());
+        List<String> labels = new ArrayList<>();
+        for (BluetoothDevice device : hosts) {
+            labels.add(HidController.deviceLabel(device));
+        }
+        hostAdapter.clear();
+        if (labels.isEmpty()) {
+            hostAdapter.add(getString(R.string.no_paired_devices));
+            connectButton.setEnabled(false);
+        } else {
+            hostAdapter.addAll(labels);
+            connectButton.setEnabled(hidController.isRegistered() && !hidController.isConnected());
+        }
+        hostAdapter.notifyDataSetChanged();
+    }
 
-         if (controller == null) {
-             if (checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
-                 controller = new BluetoothProfileController();
+    private void connectSelectedHost() {
+        int index = hostSpinner.getSelectedItemPosition();
+        if (index < 0 || index >= hosts.size()) {
+            toast(getString(R.string.toast_select_host));
+            return;
+        }
+        hidController.connect(hosts.get(index));
+    }
 
-                 SensorManager sensorManager = (SensorManager) getSystemService(Context.SENSOR_SERVICE);
-                 Sensor sensor = sensorManager.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR);
-                 if (sensor != null){
-                     // Success!
-                    sensorManager.registerListener(new SensorEventListener() {
-                        @Override
-                        public void onSensorChanged(SensorEvent event) {
-                            // Log.i("Sensor Data " + event.timestamp, "Lenght " + event.values.length);
-                        }
+    private boolean hasRequiredPermissions() {
+        return ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION)
+                == PackageManager.PERMISSION_GRANTED;
+    }
 
-                        @Override
-                        public void onAccuracyChanged(Sensor sensor, int accuracy) {
-                            // Log.i("Accuracy changed", "to " + accuracy);
-                        }
-                    }, sensor, SensorManager.SENSOR_DELAY_FASTEST);
-                 } else {
-                     // Failure!
-                 }
+    @Override
+    public void onStatus(String message) {
+        statusView.setText(message);
+    }
 
-                 ((Button)findViewById(R.id.left_button)).setOnClickListener(new View.OnClickListener() {
-                     @Override
-                     public void onClick(View v) {
-                         if (mouseSender != null) {
-                             mouseSender.sendLeftClickOn();
-                             try {
-                                 Thread.sleep(10);
-                             } catch (InterruptedException e) {
-                                 e.printStackTrace();
-                             }
-                             mouseSender.sendLeftClickOff();
-                         } else {
-                             Log.i("Test", "No device connected");
-                         }
-                     }
-                 });
-                 ((Button)findViewById(R.id.dx_minus_button)).setOnClickListener(new View.OnClickListener() {
-                     @Override
-                     public void onClick(View v) {
-                         if (mouseSender != null) {
-                             mouseSender.sendTestLeftMove();
-                         } else {
-                             Log.i("Test", "No device connected");
-                         }
-                     }
-                 });
-                 ((Button)findViewById(R.id.dx_plus_button)).setOnClickListener(new View.OnClickListener() {
-                     @Override
-                     public void onClick(View v) {
-                         if (mouseSender != null) {
-                             mouseSender.sendTestRightMove();
-                         } else {
-                             Log.i("Test", "No device connected");
-                         }
-                     }
-                 });
-             } else {
-                 Log.i("Main", "Cannot create controller due to restricted permission");
-                 requestPermissions(
-                         new String[] { Manifest.permission.ACCESS_COARSE_LOCATION }, 0
-                 );
-             }
-         }
-     }
+    @Override
+    public void onRegistered(boolean registered) {
+        updateConnectionButtons(registered, hidController.isConnected());
+        if (registered) {
+            refreshHosts();
+        }
+    }
 
-     @Override
-     protected void onStop() {
-         super.onStop();
-     }
+    @Override
+    public void onConnectionChanged(@Nullable BluetoothDevice device, boolean connected) {
+        updateConnectionButtons(hidController.isRegistered(), connected);
+        if (connected && device != null) {
+            statusView.setTextColor(ContextCompat.getColor(this, R.color.status_ok));
+        } else {
+            statusView.setTextColor(ContextCompat.getColor(this, R.color.status_warn));
+        }
+    }
 
-     @Override
-     public void onRequestPermissionsResult(int requestCode, @NonNull String[] permissions, @NonNull int[] grantResults) {
-         if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-            if (controller == null) {
-                controller = new BluetoothProfileController();
-            }
-         }
-     }
- }
+    private void updateConnectionButtons(boolean registered, boolean connected) {
+        connectButton.setEnabled(registered && !connected && !hosts.isEmpty());
+        disconnectButton.setEnabled(connected);
+        hostSpinner.setEnabled(!connected);
+    }
+
+    private void toast(String message) {
+        Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, @NonNull String[] permissions,
+                                           @NonNull int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQUEST_PERMISSIONS
+                && grantResults.length > 0
+                && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+            startBluetooth();
+        } else if (requestCode == REQUEST_PERMISSIONS) {
+            statusView.setText(R.string.status_permission_denied);
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, @Nullable Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQUEST_ENABLE_BT && resultCode == RESULT_OK) {
+            hidController.start();
+            refreshHosts();
+        } else if (requestCode == REQUEST_ENABLE_BT) {
+            statusView.setText(R.string.status_bluetooth_off);
+        }
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        if (airMouse.isEnabled()) {
+            airMouse.setEnabled(false);
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (airMouseSwitch.isChecked() && airMouse.hasSensor()) {
+            airMouse.setEnabled(true);
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        airMouse.setEnabled(false);
+        hidController.stop();
+        super.onDestroy();
+    }
+}
